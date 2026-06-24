@@ -1,0 +1,149 @@
+import requests
+import pandas
+import matplotlib.pyplot as plt
+import matplotlib.cm as cm
+import numpy as np
+import os
+from sklearn.linear_model import LinearRegression
+from sklearn.preprocessing import PolynomialFeatures
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+
+# ── Configuración de la API ──────────────────────────────────────────
+# Obtén tu API key gratuita en: https://www.eia.gov/opendata/
+API_KEY = os.environ.get("EIA_API_KEY", "TU_API_KEY_AQUI")
+url = f"https://api.eia.gov/v2/natural-gas/prod/oilwells/data/?frequency=annual&data[0]=value&sort[0][column]=period&sort[0][direction]=desc&offset=0&length=5000&api_key={API_KEY}"
+
+# ── Descarga y construcción del dataframe ───────────────────────────
+response = requests.get(url)
+data = response.json()
+df = pandas.DataFrame(data['response']['data'])
+
+# ── Exploración inicial ──────────────────────────────────────────────
+print("Tamaño de dataframe filas x columnas")
+print(df.shape)
+print("Tipo de datos")
+print(df.dtypes)
+print("Contador de nulos")
+print(df.isnull().sum())
+print("Describe el dataframe en general")
+print(df.describe())
+
+# ── Limpieza de datos ────────────────────────────────────────────────
+# Verificamos y eliminamos nulos en la columna value
+print("Verificamos los nulos que tiene la columna value")
+print(df[df['value'].isnull()])
+df = df.dropna(subset=['value'])
+
+# Convertimos value a numérico
+df['value'] = pandas.to_numeric(df.value)
+print("Nuevo describe después de limpiar")
+print(df.describe())
+
+# ── Análisis del valor máximo ────────────────────────────────────────
+print("Valor maximo")
+print(df[df['value'] == df['value'].max()])
+
+# ── Separación NUS vs resto ──────────────────────────────────────────
+# NUS representa el total nacional, lo separamos para no distorsionar el análisis
+duoarea_no_nus = df[df['duoarea'] != 'NUS']
+duoarea_nus = df[df['duoarea'] == 'NUS']
+
+print("Estadísticas sin NUS")
+print(duoarea_no_nus.describe())
+print("Estadísticas solo NUS")
+print(duoarea_nus.describe())
+
+# ── Histograma de distribución (sin NUS) ────────────────────────────
+plt.hist(duoarea_no_nus['value'], color='green', edgecolor='black', bins=10)
+plt.xlabel('Numero de pozos')
+plt.ylabel('Frecuencia')
+plt.title('Histograma de value de duarea sin NUS')
+plt.show()
+
+# ── Top 10 regiones con más pozos ───────────────────────────────────
+# Sumamos el total histórico por región y tomamos las 10 mayores
+top_regiones = duoarea_no_nus.groupby('duoarea')['value'].sum()
+top_regiones = top_regiones.sort_values(ascending=False).head(10)
+print("Top 10 regiones con más pozos")
+print(top_regiones)
+
+# ── Grafica de barras ───────────────────────────────────────────────
+colores = plt.cm.tab10.colors
+plt.barh(top_regiones.index, top_regiones.values / 1_000_000, color=colores)
+plt.xlabel('Total de pozos (millones)')
+plt.ylabel('Región')
+plt.title('Top 10 regiones con más pozos de gas natural')
+plt.grid(visible=True, which='major', axis='x')
+plt.show()
+
+# ── Evolución de regiones en el tiempo ──────────────────────────────
+df_top = duoarea_no_nus[duoarea_no_nus['duoarea'].isin(top_regiones.index)]
+df_pivot = df_top.groupby(['duoarea', 'period'])['value'].sum().unstack()
+print(df_pivot)
+
+# ── Grafica de series de tiempo ─────────────────────────────────────
+df_pivot.T.plot(kind='line', figsize=(10, 6))
+plt.grid(visible=True, which='major', axis='both')
+plt.xlabel('Año')
+plt.ylabel('Total de pozos')
+plt.title('Numero de pozos por región en el tiempo')
+plt.show()
+
+# ── Regresión lineal simple (región STX) ────────────────────────────
+df_stx = duoarea_no_nus[duoarea_no_nus['duoarea'] == 'STX'].copy()
+df_stx['period'] = pandas.to_numeric(df_stx['period'])
+x = df_stx[['period']]
+y = df_stx['value']
+
+modelo = LinearRegression()
+modelo.fit(x, y)
+
+años_futuros = pandas.DataFrame({'period': [2020, 2021, 2022, 2023, 2024, 2025]})
+predicciones = modelo.predict(años_futuros)
+
+plt.plot(x, y, label='Real')
+plt.plot(años_futuros, predicciones, label='Predicción lineal', linestyle='--', color='red')
+plt.xlabel('Años')
+plt.ylabel('Numero de pozos')
+plt.grid(visible=True, which='major', axis='both')
+plt.title('Regresión lineal simple de la región STX')
+plt.legend()
+plt.show()
+
+# ── Métricas regresión lineal ────────────────────────────────────────
+y_pred = modelo.predict(x)
+r2 = r2_score(y, y_pred)
+mae = mean_absolute_error(y, y_pred)
+mse = mean_squared_error(y, y_pred)
+rmse = np.sqrt(mse)
+print(f'R²: {r2:.4f}')
+print(f'MAE: {mae:.2f}')
+print(f'RMSE: {rmse:.2f}')
+
+# ── Regresión polinomial (degree=2) ─────────────────────────────────
+poly = PolynomialFeatures(degree=2)
+x_poly = poly.fit_transform(x)
+modelo_poly = LinearRegression()
+modelo_poly.fit(x_poly, y)
+
+años_poly = poly.transform(años_futuros)
+predicciones_poly = modelo_poly.predict(años_poly)
+
+plt.plot(x, y, label='Real')
+plt.plot(años_futuros, predicciones_poly, label='Predicción polinomial', linestyle='--', color='red')
+plt.title('Regresión polinomial (degree=2) — región STX')
+plt.xlabel('Años')
+plt.ylabel('Numero de pozos')
+plt.grid(visible=True, which='major', axis='both')
+plt.legend()
+plt.show()
+
+# ── Métricas regresión polinomial ────────────────────────────────────
+y_pred_poly = modelo_poly.predict(x_poly)
+r2 = r2_score(y, y_pred_poly)
+mae = mean_absolute_error(y, y_pred_poly)
+mse = mean_squared_error(y, y_pred_poly)
+rmse = np.sqrt(mse)
+print(f'R²: {r2:.4f}')
+print(f'MAE: {mae:.2f}')
+print(f'RMSE: {rmse:.2f}')
